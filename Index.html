@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Analisa SNR Buy Sell Otomatis (Optimized)</title>
+<style>
+  :root{--bg:#0f1115;--card:#15181f;--card2:#1c1f26;--border:#262a33;--muted:#9aa3b2;--ok:#00c853;--err:#ff5252;--warn:#ffca28;--blue:#2962ff}
+  body{font-family:system-ui,-apple-system,Arial,sans-serif;background:var(--bg);color:#fff;margin:0;padding:12px}
+  .controls{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+  button,select,input{background:var(--card2);color:#fff;border:1px solid #333;padding:9px 12px;border-radius:10px;font-size:14px}
+  button{cursor:pointer}
+  button.active{background:var(--blue);border-color:var(--blue)}
+  .grid{display:grid;gap:12px}
+  @media(min-width:960px){.grid{grid-template-columns:3fr 1.25fr}}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px}
+  #chart{height:560px}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  label{font-size:12px;color:var(--muted);display:block;margin-top:10px}
+  input{width:100%;box-sizing:border-box;margin-top:4px}
+  input[readonly]{opacity:.85;border-style:dashed;cursor:not-allowed}
+  table{width:100%;border-collapse:collapse;margin-top:12px;font-size:13px}
+  td{padding:7px 6px;border-bottom:1px solid var(--border)}
+  .r{color:var(--err)}.s{color:var(--ok)}.p{color:var(--warn)}
+  #reko{margin-top:14px;padding:14px;border-radius:12px;background:var(--card2);line-height:1.55;font-size:14px}
+  .buy{border:2px solid var(--ok)}.sell{border:2px solid var(--err)}.wait{border:2px solid var(--warn)}
+  .big{font-size:19px;font-weight:700;margin-bottom:6px}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:#262c3a;color:#cfd8dc;margin-left:6px}
+  #status{font-size:12px;color:#8bc34a;margin-top:6px;line-height:1.4}
+  .btn-primary{width:100%;margin-top:12px;background:var(--blue);border-color:var(--blue);font-weight:600}
+  .btn-ghost{width:100%;margin-top:8px;background:transparent;border-color:#3a404d;color:#cfd8dc;font-size:12px}
+  .meta{font-size:12px;color:var(--muted);margin-top:8px}
+</style>
+</head>
+<body>
+<h2>📈 Analisa SNR + Buy/Sell Otomatis <span class="badge" id="srcBadge">AUTO</span></h2>
+
+<div class="controls" id="symbols">
+  <button data-s="NASDAQ:NDX" data-n="US100" class="active">US100</button>
+  <button data-s="SP:SPX" data-n="US500">US500</button>
+  <button data-s="XETR:DAX" data-n="GER40">GER40</button>
+  <button data-s="OANDA:XAUUSD" data-n="XAUUSD">XAUUSD</button>
+  <button data-s="FX:USDJPY" data-n="USDJPY">USDJPY</button>
+  <button data-s="BINANCE:BTCUSDT" data-n="BTC">BTC</button>
+  <select id="tf">
+    <option value="5">M5</option>
+    <option value="15">M15</option>
+    <option value="30" selected>M30</option>
+    <option value="60">H1</option>
+    <option value="240">H4</option>
+    <option value="D">D1</option>
+  </select>
+  <button id="btnAuto" class="active">Auto Update: ON</button>
+</div>
+
+<div class="grid">
+  <div class="card"><div id="chart"></div></div>
+
+  <div class="card">
+    <h3 id="judul" style="margin:0">SNR US100 Hari Ini</h3>
+    <div id="status">Mengambil harga otomatis...</div>
+
+    <div class="row2">
+      <div>
+        <label>Harga Sekarang (Auto)</label>
+        <input id="price" type="number" step="any" readonly>
+      </div>
+      <div>
+        <label>Close Kemarin (Auto)</label>
+        <input id="close" type="number" step="any" readonly>
+      </div>
+    </div>
+
+    <div class="row2">
+      <div>
+        <label>High Kemarin (Auto)</label>
+        <input id="high" type="number" step="any" readonly>
+      </div>
+      <div>
+        <label>Low Kemarin (Auto)</label>
+        <input id="low" type="number" step="any" readonly>
+      </div>
+    </div>
+
+    <div class="row2">
+      <div>
+        <label>Modal (Rp)</label>
+        <input id="modal" type="number" value="1000000" min="10000">
+      </div>
+      <div>
+        <label>Risiko per trade (%)</label>
+        <input id="risk" type="number" value="1" step="0.1" min="0.1" max="10">
+      </div>
+    </div>
+
+    <button class="btn-primary" onclick="ambilHarga(true)">↻ UPDATE HARGA SEKARANG</button>
+    <button class="btn-ghost" id="btnUnlock" onclick="toggleManual()">🔓 Buka Kunci Input Manual (Darurat)</button>
+
+    <table id="tabel"></table>
+    <div id="reko"></div>
+    <div class="meta">Catatan: Untuk indeks/emas/FX, ukuran lot/unit sangat bergantung spesifikasi kontrak broker. Selalu konfirmasi *rejection candle* di zona SNR.</div>
+  </div>
+</div>
+
+<script src="https://s3.tradingview.com/tv.js"></script>
+<script>
+let symbol = "NASDAQ:NDX", interval = "30", nama = "US100", auto = true, timer = null, manualUnlock = false;
+let btcWs = null;
+
+const yahooMap = {
+  US100: "^NDX",
+  US500: "^GSPC",
+  GER40: "^GDAXI",
+  XAUUSD: "GC=F",
+  USDJPY: "JPY=X"
+};
+
+const preset = {
+  US100:  { price: 27778, high: 28475, low: 27750, close: 27778, src: "PRESET" },
+  US500:  { price: 6900,  high: 6980,  low: 6880,  close: 6910,  src: "PRESET" },
+  GER40:  { price: 26758, high: 26791, low: 26690, close: 26758, src: "PRESET" },
+  XAUUSD: { price: 4350,  high: 4400,  low: 4300,  close: 4355,  src: "PRESET" },
+  USDJPY: { price: 162.077,high:162.175,low:162.045,close:162.090,src: "PRESET" },
+  BTC:    { price: 90000, high: 92000, low: 88000, close: 90500, src: "PRESET" }
+};
+
+function fmt(x) {
+  const n = Number(x);
+  if (!Number.isFinite(n)) return "-";
+  const maxFrac = Math.abs(n) < 10 ? 3 : (Math.abs(n) < 1000 ? 2 : 1);
+  return n.toLocaleString("id-ID", { maximumFractionDigits: maxFrac });
+}
+
+function setStatus(msg, ok = true) {
+  const el = document.getElementById("status");
+  el.textContent = msg;
+  el.style.color = ok ? "#8bc34a" : "#ffca28";
+}
+
+function setBadge(text) {
+  document.getElementById("srcBadge").textContent = text;
+}
+
+function toggleManual() {
+  manualUnlock = !manualUnlock;
+  ["price", "high", "low", "close"].forEach(id => {
+    document.getElementById(id).readOnly = !manualUnlock;
+  });
+  document.getElementById("btnUnlock").textContent = manualUnlock
+    ? "🔒 Kunci Kembali (Mode Otomatis)"
+    : "🔓 Buka Kunci Input Manual (Darurat)";
+}
+
+function isi(d) {
+  document.getElementById("price").value = d.price;
+  document.getElementById("high").value = d.high;
+  document.getElementById("low").value = d.low;
+  document.getElementById("close").value = d.close;
+  document.getElementById("judul").innerText = "SNR " + nama + " Hari Ini";
+  if (d.src) setBadge(d.src);
+  hitung();
+}
+
+async function fetchTimeout(url, ms = 6000) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res;
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+async function fetchBTC() {
+  // 1) Binance klines 1d (ambil 2 candle terakhir: kemarin & hari ini)
+  const endpoints = [
+    "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=2",
+    "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=2"
+  ];
+  for (const ep of endpoints) {
+    try {
+      const r = await fetchTimeout(ep, 5000);
+      const k = await r.json();
+      if (Array.isArray(k) && k.length >= 2) {
+        const prev = k[0]; // kemarin
+        const curr = k[1]; // hari ini
+        return {
+          price: Number(curr[4]),
+          high: Number(prev[2]),
+          low: Number(prev[3]),
+          close: Number(prev[4]),
+          src: "BINANCE"
+        };
+      }
+    } catch (_) {}
+  }
+  throw new Error("BTC fetch gagal");
+}
+
+function startBtcStream() {
+  stopBtcStream();
+  try {
+    btcWs = new WebSocket("wss://stream.binance.com:9443/ws/btcusdt@miniTicker");
+    btcWs.onmessage = (ev) => {
+      if (!auto || nama !== "BTC") return;
+      const data = JSON.parse(ev.data);
+      const p = Number(data.c);
+      if (Number.isFinite(p) && p > 0) {
+        document.getElementById("price").value = p;
+        hitung();
+      }
+    };
+  } catch (_) {}
+}
+
+function stopBtcStream() {
+  if (btcWs) {
+    btcWs.close();
+    btcWs = null;
+  }
+}
+
+async function fetchYahooMulti(sym) {
+  const y = encodeURIComponent(sym);
+  const rawUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${y}?interval=1d&range=5d`;
+  const proxies = [
+    u => "https://corsproxy.io/?" + encodeURIComponent(u),
+    u => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u),
+    u => "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(u)
+  ];
+
+  for (const makeProxy of proxies) {
+    try {
+      const res = await fetchTimeout(makeProxy(rawUrl), 6500);
+      const j = await res.json();
+      const r = j?.chart?.result?.[0];
+      const q = r?.indicators?.quote?.[0];
+      if (!r || !q || !Array.isArray(q.close) || q.close.length < 2) continue;
+
+      const n = q.close.length;
+      const price = Number(r.meta?.regularMarketPrice ?? q.close[n - 1]);
+      // cari bar valid terakhir sebelum bar hari ini
+      let idxPrev = n - 2;
+      while (idxPrev > 0 && (q.high[idxPrev] == null || q.low[idxPrev] == null || q.close[idxPrev] == null)) {
+        idxPrev--;
+      }
+      const high = Number(q.high[idxPrev]);
+      const low = Number(q.low[idxPrev]);
+      const close = Number(q.close[idxPrev]);
+
+      if ([price, high, low, close].every(v => Number.isFinite(v) && v > 0)) {
+        return { price, high, low, close, src: "YAHOO" };
+      }
+    } catch (_) {}
+  }
+  throw new Error("Yahoo proxy gagal");
+}
+
+async function fetchFxFallback() {
+  const res = await fetchTimeout("https://open.er-api.com/v6/latest/USD", 5000);
+  const j = await res.json();
+  const rate = Number(j?.rates?.JPY);
+  if (!Number.isFinite(rate)) throw new Error("FX fallback gagal");
+  const p = preset.USDJPY;
+  const span = Math.max(p.high - p.low, rate * 0.002);
+  return {
+    price: rate,
+    high: rate + span * 0.5,
+    low: rate - span * 0.5,
+    close: rate,
+    src: "ER-API"
+  };
+}
+
+async function ambilHarga(manual = false) {
+  setStatus("Mengambil harga " + nama + " otomatis...");
+  try {
+    let data;
+    if (nama === "BTC") {
+      data = await fetchBTC();
+      if (auto) startBtcStream();
+    } else {
+      stopBtcStream();
+      try {
+        data = await fetchYahooMulti(yahooMap[nama]);
+      } catch (e) {
+        if (nama === "USDJPY") data = await fetchFxFallback();
+        else throw e;
+      }
+    }
+    isi(data);
+    setStatus(`✅ Auto ${data.src}: ${new Date().toLocaleTimeString("id-ID")} WITA — ${nama} ${fmt(data.price)}`);
+  } catch (e) {
+    const fallback = preset[nama];
+    isi(fallback);
+    setStatus(`⚠️ Sumber live sedang diblokir/timeout. Memakai data referensi ${nama} (bisa buka kunci manual jika perlu).`, false);
+  }
+}
+
+function loadChart() {
+  document.getElementById("chart").innerHTML = "";
+  new TradingView.widget({
+    container_id: "chart",
+    autosize: true,
+    symbol: symbol,
+    interval: interval,
+    timezone: "Asia/Makassar",
+    theme: "dark",
+    style: "1",
+    locale: "id",
+    allow_symbol_change: true,
+    studies: ["STD;RSI", "STD;MACD", "STD;EMA"]
+  });
+}
+
+function hitung() {
+  const price = +document.getElementById("price").value;
+  const h = +document.getElementById("high").value;
+  const l = +document.getElementById("low").value;
+  const c = +document.getElementById("close").value;
+  const modal = +document.getElementById("modal").value || 0;
+  const riskP = +document.getElementById("risk").value || 0;
+  if (!price || !h || !l || !c || h <= l) return;
+
+  const pivot = (h + l + c) / 3;
+  const range = h - l;
+  const r1 = 2 * pivot - l, s1 = 2 * pivot - h;
+  const r2 = pivot + range, s2 = pivot - range;
+  const r3 = h + 2 * (pivot - l), s3 = l - 2 * (h - pivot);
+
+  // Zona buffer SNR (12% dari range harian)
+  const buf = range * 0.12;
+  const nearR1 = Math.abs(price - r1) <= buf;
+  const nearS1 = Math.abs(price - s1) <= buf;
+  const nearPivot = Math.abs(price - pivot) <= buf * 0.6;
+
+  document.getElementById("tabel").innerHTML = `
+    <tr><td class="r"><b>R3</b></td><td>${fmt(r3)}</td></tr>
+    <tr><td class="r"><b>R2</b></td><td>${fmt(r2)}</td></tr>
+    <tr><td class="r"><b>R1 Resistance</b></td><td>${fmt(r1)}</td></tr>
+    <tr><td class="p"><b>PIVOT</b></td><td><b>${fmt(pivot)}</b></td></tr>
+    <tr><td class="s"><b>S1 Support</b></td><td>${fmt(s1)}</td></tr>
+    <tr><td class="s"><b>S2</b></td><td>${fmt(s2)}</td></tr>
+    <tr><td class="s"><b>S3</b></td><td>${fmt(s3)}</td></tr>
+    <tr><td><b>Range Kemarin</b></td><td>${fmt(range)}</td></tr>
+  `;
+
+  const riskRp = modal * riskP / 100;
+  let kelas = "wait", html = "";
+
+  if (nearPivot) {
+    kelas = "wait";
+    html = `<div class="big">🟡 ${nama}: WAIT (Zona Pivot)</div>
+      Harga berada tepat di area Pivot <b>${fmt(pivot)}</b> (rawan *whipsaw*).<br>
+      Tunggu breakout + retest valid di atas <b>R1 ${fmt(r1)}</b> atau rejection di <b>S1 ${fmt(s1)}</b>.`;
+  } else if (price > pivot) {
+    const entry = nearS1 ? price : s1;
+    const sl = entry - range * 0.18;
+    const tp1 = r1;
+    const tp2 = r2;
+    const rr = ((tp1 - entry) / Math.max(entry - sl, 1e-9)).toFixed(2);
+    kelas = "buy";
+    html = `<div class="big">🟢 ${nama}: BIAS BUY ${nearS1 ? "(Di Zona S1)" : "(Pullback)"}</div>
+      Harga di atas Pivot <b>${fmt(pivot)}</b>.<br>
+      <b>Entry Buy:</b> ${fmt(entry)}<br>
+      <b>SL:</b> ${fmt(sl)} <small style="color:#aaa">(buffer SNR)</small><br>
+      <b>TP1:</b> ${fmt(tp1)} | <b>TP2:</b> ${fmt(tp2)}<br>
+      <b>Est. R:R (ke TP1):</b> 1 : ${rr}`;
+  } else {
+    const entry = nearR1 ? price : r1;
+    const sl = entry + range * 0.18;
+    const tp1 = s1;
+    const tp2 = s2;
+    const rr = ((entry - tp1) / Math.max(sl - entry, 1e-9)).toFixed(2);
+    kelas = "sell";
+    html = `<div class="big">🔴 ${nama}: BIAS SELL ${nearR1 ? "(Di Zona R1)" : "(Pullback)"}</div>
+      Harga di bawah Pivot <b>${fmt(pivot)}</b>.<br>
+      <b>Entry Sell:</b> ${fmt(entry)}<br>
+      <b>SL:</b> ${fmt(sl)} <small style="color:#aaa">(buffer SNR)</small><br>
+      <b>TP1:</b> ${fmt(tp1)} | <b>TP2:</b> ${fmt(tp2)}<br>
+      <b>Est. R:R (ke TP1):</b> 1 : ${rr}`;
+  }
+
+  html += `<hr>Anggaran risiko: <b>Rp${fmt(riskRp)}</b> (${riskP}% dari modal)`;
+  const box = document.getElementById("reko");
+  box.className = kelas;
+  box.innerHTML = html;
+}
+
+document.querySelectorAll("#symbols button[data-s]").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll("#symbols button[data-s]").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    symbol = b.dataset.s;
+    nama = b.dataset.n;
+    isi(preset[nama]);
+    loadChart();
+    ambilHarga();
+  };
+});
+
+document.getElementById("tf").onchange = e => { interval = e.target.value; loadChart(); };
+
+document.getElementById("btnAuto").onclick = function () {
+  auto = !auto;
+  this.textContent = "Auto Update: " + (auto ? "ON" : "OFF");
+  this.classList.toggle("active", auto);
+  if (auto) {
+    ambilHarga();
+    startTimer();
+  } else {
+    clearInterval(timer);
+    stopBtcStream();
+  }
+};
+
+["price", "high", "low", "close", "modal", "risk"].forEach(id => {
+  document.getElementById(id).addEventListener("input", hitung);
+});
+
+function startTimer() {
+  clearInterval(timer);
+  timer = setInterval(() => { if (auto) ambilHarga(); }, 20000);
+}
+
+// Init
+isi(preset[nama]);
+loadChart();
+ambilHarga();
+startTimer();
+</script>
+</body>
+</html>
